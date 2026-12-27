@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>РАЗРЯД</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script></head>
+<body data-screen="join">
+<canvas id="gl"></canvas>
+<section id="join"><h1>РАЗРЯД</h1><p>Боевые гонки для своих, до десяти машин на трассе</p>
+  <form id="joinForm"><label for="name">Ваше имя</label><div class="row"><input id="name" maxlength="14" autocomplete="off" spellcheck="false"><button class="go">Войти</button></div></form><p id="joinErr" role="alert"></p><div class="loader"><i id="load"></i></div></section>
+<section id="lobby">
+  <div class="col left">
+    <h1>РАЗРЯД</h1>
+    <div class="workshop"><button id="careerBtn">Карьера</button><button id="tuneBtn">Тюнинг</button></div>
+    <div class="invite"><span>Ссылка для друзей в вашей сети</span><button id="copy" title="Скопировать"></button></div>
+    <div class="panel"><h2>Участники <small id="count"></small></h2><ul id="players"></ul></div>
+    <div class="panel chat"><div id="chat" aria-live="polite"></div><form id="chatForm"><input id="chatIn" maxlength="140" placeholder="Написать всем" autocomplete="off" aria-label="Сообщение"></form></div>
+  </div>
+  <div class="col mid"><button id="inspect">Осмотр 360°</button><div class="carinfo"><div class="row"><button id="prevCar" aria-label="Предыдущая машина">‹</button><div><b id="carName"></b><small id="carKind"></small><span id="carNote"></span></div><button id="nextCar" aria-label="Следующая машина">›</button></div><div id="stats"></div><p id="perk"></p><div id="fit"></div><div id="dots"></div><div id="colors"></div></div></div>
+  <div class="col right">
+    <div class="panel"><h2>Заезд <small id="hostNote"></small></h2><div id="tracks"></div><p id="trackNote"></p>
+      <div class="opt"><span>Режим</span><div class="seg" data-cfg="mode"><button data-v="race">Гонка</button><button data-v="clean">Без оружия</button><button data-v="battle">Битва</button></div></div>
+      <p id="modeNote"></p>
+      <div class="opt"><span>Направление</span><div class="seg" data-cfg="rev"><button data-v="false">Прямое</button><button data-v="true">Обратное</button></div></div>
+      <div class="opt" id="lapsOpt"><span>Круги</span><div class="num" data-cfg="laps"><button data-d="-1">−</button><b></b><button data-d="1">+</button></div></div>
+      <div class="opt"><span>Боты</span><div class="num" data-cfg="bots"><button data-d="-1">−</button><b></b><button data-d="1">+</button></div></div>
+      <div class="opt"><span>Сложность</span><div class="seg" data-cfg="level"><button data-v="easy">Легко</button><button data-v="normal">Средне</button><button data-v="hard">Жёстко</button></div></div></div>
+    <button id="ready">Готов</button><button id="start" class="go">Старт</button>
+    <div class="links"><button id="helpBtn">Управление и бонусы</button><button id="mirrorBtn"></button><button id="guideBtn"></button><button id="quality"></button><button id="music"></button><button id="sound"></button></div>
+  </div>
+</section>
+<div id="studio">
+  <div id="turntable" aria-label="Вращайте машину мышью"></div>
+  <div id="studioTools"><div id="studioSelect"><button id="studioPrev" aria-label="Предыдущая модель">‹</button><b id="modelName"></b><button id="studioNext" aria-label="Следующая модель">›</button></div><button id="frontView">Спереди</button><button id="sideView">Сбоку</button><button id="rearView">Сзади</button><button id="leaveStudio" class="go">В лобби</button></div>
+</div>
+<dialog id="garagePanel">
+  <form method="dialog"><button aria-label="Закрыть">×</button></form>
+  <div id="garageContent"></div>
+</dialog>
+<section id="hud">
+  <div id="mirror"><i></i><i></i></div><div id="pace"></div>
+  <div id="pos"><b></b><span></span></div><div id="lap"></div><div id="timer"></div><ol id="board"></ol><div id="feed"></div><div id="big"></div><div id="warn"></div>
+  <canvas id="map" width="230" height="230"></canvas>
+  <div id="slots"><div class="s"></div><div class="s"></div><div class="s"></div><p id="slotNote"></p></div>
+  <div id="speed"><div id="charge" hidden><strong></strong><div><i></i></div></div><b>0</b><span>км/ч</span><div class="bar"><i></i></div><em></em><p id="surf"></p></div><div id="draft"></div>
+  <div id="flash"></div>
+  <div id="touch"><div><button data-k="left">◀</button><button data-k="right">▶</button></div><div><button data-k="next">⇄</button><button data-k="brk">Тормоз</button><button data-k="hb">Занос</button><button data-k="use">Огонь</button></div></div>
+</section>
+<section id="results"><h2 id="resTitle"></h2><div class="tbl"><table id="resTable"></table></div><div id="summary"></div><div id="overall"></div><div class="resultActions"><button id="toLobby" class="go">Вернуться в лобби</button><button id="again" hidden></button></div><p id="resWait"></p></section>
+<div id="help"><div class="box"><h2>Управление</h2><dl id="keysList"></dl><h2>Бонусы</h2><ul id="itemsList"></ul><div class="row"><button id="quit">Покинуть заезд</button><button id="closeHelp" class="go">Понятно</button></div></div></div>
+<div id="lost"><div class="box"><h2>Связь с сервером потеряна</h2><p>Проверьте, что окно сервера открыто на компьютере, где запущена игра. Подключаемся снова…</p></div></div>
+<script type="module" src="/js/main.js"></script></body></html>
