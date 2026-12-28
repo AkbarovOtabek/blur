@@ -10,7 +10,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { TRACKS, getTrack, at, locate, wrapDelta } from '/shared/track.js';
 import { CARS, newCar, place, stepCar, collide, applyEffect, angDiff, slipstream, SURFACES } from '/shared/physics.js';
 import { drive, lapTime } from '/shared/ai.js'; import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { World } from './world.js'; import { CarMesh, loadCars } from './cars.js'; import { Fx } from './fx.js';
+import { World } from './world.js'; import { Rays } from './volume.js'; import { grade, setLook } from './grade.js'; import { CarMesh, loadCars } from './cars.js'; import { Fx } from './fx.js';
 import { ITEMS, icon } from './items.js'; import * as snd from './audio.js'; import * as input from './input.js';
 
 const $ = s => document.querySelector(s), body = document.body, el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x !== undefined) e.textContent = x; return e; };
@@ -25,14 +25,16 @@ const camera = new THREE.PerspectiveCamera(68, 1, .2, 2600);
 const pm = new THREE.PMREMGenerator(renderer), env = pm.fromScene(new RoomEnvironment(), .04).texture;
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 }));
 const rp = new RenderPass(new THREE.Scene(), camera), bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .32, .45, 1.1);
-composer.addPass(rp); composer.addPass(bloom); 
-// скоростное размытие к краям, виньетка и лёгкая цветокоррекция
-const lens = new ShaderPass({ uniforms: { tDiffuse: { value: null }, k: { value: 0 } }, vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-  fragmentShader: `uniform sampler2D tDiffuse; uniform float k; varying vec2 u; void main(){ vec2 d=u-vec2(.5,.47); float e=smoothstep(.16,.75,length(d)); vec3 c=vec3(0.); for(int i=0;i<7;i++) c+=texture2D(tDiffuse,u-d*e*k*float(i)/7.).rgb; c/=7.;
-    float l=dot(c,vec3(.21,.72,.07)); c=mix(vec3(l),c,1.12); c*=1.-.42*smoothstep(.35,.95,length(d)*1.15); gl_FragColor=vec4(c,1.); }` });
-composer.addPass(lens); composer.addPass(new OutputPass());
-let quality = localStorage.rzQ || (input.isTouch ? 'low' : 'high');
-function resize() { const w = innerWidth, h = innerHeight, pr = quality === 'high' ? Math.min(devicePixelRatio, 1.75) : Math.min(devicePixelRatio, 1) * .85; renderer.setPixelRatio(pr); renderer.setSize(w, h, false); composer.setPixelRatio(pr); composer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); bloom.enabled = lens.enabled = quality === 'high'; renderer.shadowMap.enabled = quality === 'high'; }
+const rays = new Rays(); composer.addPass(rp); composer.addPass(rays); composer.addPass(bloom);
+// скоростное размытие к краям и лучи солнца; цвет правит последний проход, grade.js
+const lens = new ShaderPass({ uniforms: { tDiffuse: { value: null }, k: { value: 0 }, tRay: { value: null }, ray: { value: 0 }, sunC: { value: new THREE.Color() } }, vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: `uniform sampler2D tDiffuse, tRay; uniform float k, ray; uniform vec3 sunC; varying vec2 u; void main(){ vec2 d=u-vec2(.5,.47); float e=smoothstep(.16,.75,length(d)); vec3 c=vec3(0.); for(int i=0;i<7;i++) c+=texture2D(tDiffuse,u-d*e*k*float(i)/7.).rgb; c/=7.;
+    if(ray>.01){ vec2 q=1.5/vec2(textureSize(tRay,0)); c+=(texture2D(tRay,u+q).rgb+texture2D(tRay,u-q).rgb+texture2D(tRay,u+vec2(q.x,-q.y)).rgb+texture2D(tRay,u+vec2(-q.x,q.y)).rgb)*.25*sunC*ray; } gl_FragColor=vec4(c,1.); }` });
+lens.uniforms.tRay.value = rays.rt.texture; composer.addPass(lens); composer.addPass(new OutputPass()); composer.addPass(grade);
+let R = null; // текущий заезд
+// high: всё; mid: без зеркальной дороги и солнечных лучей; low: для слабых машин
+let quality = localStorage.rzQ || (input.isTouch ? 'low' : 'high'); const hq = () => quality !== 'low';
+function resize() { const w = innerWidth, h = innerHeight, pr = hq() ? Math.min(devicePixelRatio, quality === 'high' ? 1.75 : 1.25) : Math.min(devicePixelRatio, 1) * .85; renderer.setPixelRatio(pr); renderer.setSize(w, h, false); composer.setPixelRatio(pr); composer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); bloom.enabled = lens.enabled = hq(); rays.enabled = quality === 'high'; renderer.shadowMap.enabled = hq(); R?.world.mirror?.size(w * pr, h * pr); }
 renderer.shadowMap.type = THREE.PCFShadowMap; addEventListener('resize', resize); resize();
 
 // гараж за лобби
@@ -73,7 +75,6 @@ function connect() {
 setInterval(() => send({ t: 'ping', c: performance.now() }), 1500);
 
 // ---------- заезд ----------
-let R = null;
 const recordKey = (cfg, car) => ['rzLap', cfg.track, +cfg.rev, cfg.mode, car].join('.');
 function recordLap(time) {
   if (AUTO || !R.me || !(time > 0)) return;
@@ -86,9 +87,9 @@ function endRace() { if (!R) return; for (const c of R.cars.values()) c.mesh.dis
 function startRace(m) {
   $('#garagePanel').close();
   $('#pace').textContent='';
-  endRace(); const trk = getTrack(m.track, m.rev), world = new World(trk, env, quality === 'high'), fx = new Fx(world.scene); fx.light = world.T.light || .55;
+  endRace(); const trk = getTrack(m.track, m.rev), world = new World(trk, env, hq(), quality === 'high'), fx = new Fx(world.scene); fx.light = world.T.light || .55;
   R = { m, trk, world, fx, peak:0, skid:0, flight:0, cars: new Map(), shots: new Map(), ices: new Map(), slots: [], sel: 0, state: 'wait', T: 0, order: [], acc: 0, me: null, view: 0, shake: 0, camYaw: null, rev: 0, laps: m.laps, sentAt: 0, best: 0, wrong: 0, warnAt: 0 };
-  world.capture(renderer, pm); if (quality === 'high') { const hl = R.lamp = new THREE.SpotLight(0xdfe8ff, 0, 75, .44, .9, 1); world.scene.add(hl, hl.target); }
+  world.mirror?.size(renderer.domElement.width, renderer.domElement.height); world.capture(renderer, pm); if (hq()) { const hl = R.lamp = new THREE.SpotLight(0xdfe8ff, 0, 75, .44, .9, 1); world.scene.add(hl, hl.target); }
   world.items.forEach((_, i) => world.setItem(i, m.items[i])); m.ices.forEach(addIce);
   for (const c of m.cars) { const own = c.id === me, o = { ...c, mesh: new CarMesh(c.car, c.color, own ? null : c.name, c.tune), x: c.x, y: c.y, z: c.z, yaw: c.yaw, vx: 0, vz: 0, steer: 0, flags: 0, hp: 100, hint: -1, loc: {}, own }; world.scene.add(o.mesh.root); R.cars.set(c.id, o); if (own) R.me = o; }
   if (R.me) { const c = R.car = newCar(); place(c, R.me.x, R.me.y, R.me.z, R.me.yaw); locate(trk, c.x, c.y, c.z, -1, c.loc); c.hint = c.loc.i; R.spec = tuned(CARS[R.me.car],R.me.tune); R.prev = { ...c }; }
@@ -99,7 +100,7 @@ function startRace(m) {
   // первая отрисовка собирает шейдеры и грузит текстуры: делаем её до отсчёта, чтобы старт не дёргался
   const hidden = []; world.scene.traverse(o => { if (!o.visible) { hidden.push(o); o.visible = true; } if (o.isMesh && o.frustumCulled) { o.frustumCulled = false; hidden.push(o); o.userData.fc = 1; } });
   const warm = new THREE.Mesh(new THREE.SphereGeometry(.1), new THREE.MeshPhysicalMaterial({ transparent: true, polygonOffset: true })); world.scene.add(warm);
-  rp.scene = world.scene; composer.render(.016); warm.removeFromParent(); hidden.forEach(o => { if (o.userData.fc) { o.frustumCulled = true; delete o.userData.fc; } else o.visible = false; });
+  setLook(trk.def.theme, bloom); rp.scene = world.scene; composer.render(.016); warm.removeFromParent(); hidden.forEach(o => { if (o.userData.fc) { o.frustumCulled = true; delete o.userData.fc; } else o.visible = false; });
   requestAnimationFrame(() => send({ t: 'loaded' }));
 }
 function addIce([id, x, y, z]) { const g = new THREE.Mesh(new THREE.CircleGeometry(3.7, 9), new THREE.MeshPhysicalMaterial({ color: '#bfefff', emissive: '#2a9fd0', emissiveIntensity: .6, roughness: .08, metalness: .2, transparent: true, opacity: .82, polygonOffset: true, polygonOffsetFactor: -4 })); g.rotation.x = -Math.PI / 2; g.position.set(x, y + .08, z); R.world.scene.add(g); R.ices.set(id, g); }
@@ -194,8 +195,8 @@ addEventListener('keydown',e=>{
   if (!e.repeat && R && e.code==='KeyB') $('#mirrorBtn').click();
   if (!e.repeat && R && e.code==='KeyG') $('#guideBtn').click();
 });
-function toggles() { const a = snd.audioState(); $('#music').textContent = 'Музыка: ' + (a.music ? 'вкл' : 'выкл'); $('#sound').textContent = 'Звук: ' + (a.sound ? 'вкл' : 'выкл'); $('#quality').textContent = 'Графика: ' + (quality === 'high' ? 'высокая' : 'лёгкая'); } toggles();
-const tg = k => () => { snd.toggle(k); toggles(); }; $('#music').onclick = tg('music'); $('#sound').onclick = tg('sound'); $('#quality').onclick = () => { quality = quality === 'high' ? 'low' : 'high'; localStorage.rzQ = quality; resize(); toggles(); };
+function toggles() { const a = snd.audioState(); $('#music').textContent = 'Музыка: ' + (a.music ? 'вкл' : 'выкл'); $('#sound').textContent = 'Звук: ' + (a.sound ? 'вкл' : 'выкл'); $('#quality').textContent = 'Графика: ' + { high: 'максимум', mid: 'средняя', low: 'лёгкая' }[quality]; } toggles();
+const tg = k => () => { snd.toggle(k); toggles(); }; $('#music').onclick = tg('music'); $('#sound').onclick = tg('sound'); $('#quality').onclick = () => { quality = { high: 'mid', mid: 'low', low: 'high' }[quality]; localStorage.rzQ = quality; resize(); toggles(); };
 $('#keysList').replaceChildren(...[['W A S D / стрелки', 'газ, тормоз, руль'], ['Пробел', 'занос, даёт ускорение'], ['E или Ctrl', 'применить бонус'], ['Q', 'сменить бонус'], ['1 2 3', 'бонус по номеру'], ['C', 'смотреть и стрелять назад'], ['R', 'вернуть на трассу'], ['V', 'сменить камеру'], ['B / G','зеркало / подсказки поворотов'], ['M / N', 'музыка / звук'], ['Esc', 'это окно']].flatMap(([a, b]) => [el('dt', '', a), el('dd', '', b)]));
 $('#itemsList').innerHTML = Object.keys(ITEMS).map(k => `<li><span style="color:${ITEMS[k].color}">${icon(k)}</span><div>${ITEMS[k].name}<small>${ITEMS[k].note}</small></div></li>`).join('');
 const help = v => { $('#help').classList.toggle('on', v); const h = lobby?.host === me; $('#quit').style.display = R ? '' : 'none'; $('#quit').textContent = h ? 'Завершить заезд для всех' : 'Выйти из игры'; }; $('#helpBtn').onclick = () => help(true); $('#closeHelp').onclick = () => help(false); $('#quit').onclick = () => { if (lobby?.host === me) { send({ t: 'tolobby' }); help(false); } else location.reload(); };
@@ -272,8 +273,11 @@ function simulate(dt) {
     if (c.wall > 2) { const q = Math.sign(c.loc.lat), k = R.trk.half; R.fx.burst(c.x - c.loc.tz * q * 1.1, c.y + .5, c.z + c.loc.tx * q * 1.1, Math.min(14, 2 + c.wall | 0), 8, GOLD, .28, .4); R.me.mesh.sp.rv += q * Math.min(1.2, c.wall * .06); if (c.wall > 7) { snd.play('wall'); R.shake = Math.max(R.shake, Math.min(.7, c.wall * .03)); } }
     if (c.land > 3) { R.me.mesh.bump(Math.min(2.4, c.land * .16)); if (R.trk.surf[c.hint] >= 2) dust(c, 14); } if (c.land > 6) { snd.play('land'); R.shake = Math.max(R.shake, .35); } if (c.miniBoost || c.pad) snd.play('dash'); }
 }
+function look(id, now) { look.L = setLook(id, bloom); grade.uniforms.time.value = now / 1000 % 60; }
+// если компьютер не тянет, на ходу убираем самые дорогие эффекты
+function lighten(dt) { const r = R; if (r.lite || quality !== 'high' || document.hidden) return; r.slow = (r.slow ?? .012) + (dt - (r.slow ?? .012)) * .02; r.slowT = r.slow > 1 / 27 ? (r.slowT || 0) + dt : 0; if (r.slowT > 4) { r.lite = true; if (r.world.mirror) r.world.mirror.uniforms.kMir.value = 0; feed('Графика упрощена, чтобы игра шла плавно'); } }
 function frame(now) {
-  requestAnimationFrame(frame); const dt = Math.min(.1, (now - last) / 1000); last = now;
+  requestAnimationFrame(frame); const dt = Math.min(.1, (now - last) / 1000); last = now; if (!R) { look('garage', now); lens.uniforms.ray.value = rays.power = 0; }
   if (!R && body.dataset.screen==='studio') {
     gCar.update({x:0,y:0,z:0,yaw:studioYaw,steer:0,v:0,flags:0},dt);
     camera.fov=36;
@@ -300,8 +304,8 @@ function frame(now) {
     if (c.own) { c.ax = r.car.ax; c.ay = r.car.ay; } else { const k = 1 - Math.exp(-8 * dt), v0 = c.v0 ?? c.v, y0 = c.y0 ?? c.yaw; c.ax = (c.ax || 0) + (Math.max(-45, Math.min(45, (c.v - v0) / Math.max(dt, .004))) - (c.ax || 0)) * k; c.ay = (c.ay || 0) + (Math.max(-60, Math.min(60, -angDiff(c.yaw, y0) / Math.max(dt, .004) * c.v)) - (c.ay || 0)) * k; c.v0 = c.v; c.y0 = c.yaw; if (c.wasAir && !(c.y - c.gy > .3)) c.mesh.bump(1.4); c.wasAir = c.y - c.gy > .3; }
     c.cam = camera.position; c.lit = c.own && !!r.lamp; c.mesh.update(c, dt); const sx = Math.sin(c.yaw), sz = Math.cos(c.yaw), dead = c.flags & 16, ground = c.y - (c.gy ?? c.y) < .2;
     const surf = r.trk.surf[Math.max(0, c.own ? r.car.hint : c.hint)] || 0; c.surf = surf;
-    if (!dead && ground && surf >= 2 && c.v > 9 && Math.random() < dt * (18 + c.v * .7) * (quality === 'high' ? 1 : .4)) { const q = Math.random() < .5 ? -.8 : .8; r.fx.smoke(c.x - sx * 1.7 - sz * q, c.y + .25, c.z - sz * 1.7 + sx * q, c.vx * .22 + (Math.random() - .5) * 3, 1 + Math.random() * 1.6, c.vz * .22 + (Math.random() - .5) * 3, 1.1, 1.3, .3, puff(r.trk, surf)); }
-    if (!dead && ground && surf === 1 && c.v > 14 && Math.random() < dt * c.v * 1.3 * (quality === 'high' ? 1 : .4)) { const q = Math.random() < .5 ? -.8 : .8; r.fx.smoke(c.x - sx * 1.9 - sz * q, c.y + .2, c.z - sz * 1.9 + sx * q, c.vx * .35 + (Math.random() - .5) * 3, 1.6 + Math.random() * 2, c.vz * .35 + (Math.random() - .5) * 3, .6, .6, .22, [.62, .7, .85]); }
+    if (!dead && ground && surf >= 2 && c.v > 9 && Math.random() < dt * (18 + c.v * .7) * (hq() ? 1 : .4)) { const q = Math.random() < .5 ? -.8 : .8; r.fx.smoke(c.x - sx * 1.7 - sz * q, c.y + .25, c.z - sz * 1.7 + sx * q, c.vx * .22 + (Math.random() - .5) * 3, 1 + Math.random() * 1.6, c.vz * .22 + (Math.random() - .5) * 3, 1.1, 1.3, .3, puff(r.trk, surf)); }
+    if (!dead && ground && surf === 1 && c.v > 14 && Math.random() < dt * c.v * 1.3 * (hq() ? 1 : .4)) { const q = Math.random() < .5 ? -.8 : .8; r.fx.smoke(c.x - sx * 1.9 - sz * q, c.y + .2, c.z - sz * 1.9 + sx * q, c.vx * .35 + (Math.random() - .5) * 3, 1.6 + Math.random() * 2, c.vz * .35 + (Math.random() - .5) * 3, .6, .6, .22, [.62, .7, .85]); }
     if (!dead && ground && (c.flags & 9) && c.v > 8) { r.fx.skid(c.id, c.x - sx * 1.3, c.gy, c.z - sz * 1.3, c.yaw); if (Math.random() < dt * 60) r.fx.smoke(c.x - sx * 1.7 + Math.random() - .5, c.y + .3, c.z - sz * 1.7 + Math.random() - .5, c.vx * .25, 1.2, c.vz * .25, 1.1, 1.1, surf === 1 ? .16 : .34, surf >= 2 ? puff(r.trk, surf) : [.72, .74, .8]); } else r.fx.noSkid(c.id);
     if (!dead && c.flags & 2 && Math.random() < dt * 90) r.fx.emit(c.x - sx * 2.4, c.y + .45, c.z - sz * 2.4, c.vx * .5, .5, c.vz * .5, [.5, 1, 2.6], .8, .35);
     if (!dead && c.hp < 55 && Math.random() < dt * (55-c.hp)*.45)
@@ -319,8 +323,8 @@ function frame(now) {
     const fov = (camera.aspect < 1 ? 82 : r.view === 0 ? 59 : 66) + Math.min(1, f.v / 75) * (r.view === 0 ? 9 : 14) + r.boost * 9; camera.fov += (fov - camera.fov) * (1 - Math.exp(-6 * dt)); camera.updateProjectionMatrix();
   }
   if (f) { r.world.follow(f.x + Math.sin(f.yaw) * 30, f.y, f.z + Math.cos(f.yaw) * 30); if (r.lamp) { const sx = Math.sin(f.yaw), sz = Math.cos(f.yaw); r.lamp.intensity = f.flags & 16 || r.world.T.day ? 0 : r.world.T.snow ? 14 : 34; r.lamp.position.set(f.x + sx * 1.5, f.y + 1.3, f.z + sz * 1.5); r.lamp.target.position.set(f.x + sx * 26, f.y - .6 + (f.slope || 0) * 26, f.z + sz * 26); } lens.uniforms.k.value = r.view === 2 ? 0 : Math.max(0, (f.v - 42) / 40) * .045 + r.boost * .06; }
-  r.world.update(dt, camera); r.fx.update(dt); hud(now); rp.scene = r.world.scene; composer.render(dt);
-  drawMirror(renderer,r,f,now,quality==='high');
+  r.world.update(dt, camera, r.cars); r.fx.update(dt); hud(now); look(r.trk.def.theme, now); camera.updateMatrixWorld(); if (r.state === 'go') lighten(dt); if (!r.lite) r.world.reflect(renderer, camera, f?.own ? r.car.hint : f?.hint, r.cars, dt); if (rays.enabled) { const L = look.L.rays; lens.uniforms.ray.value = L && !r.lite ? rays.aim(camera, r.sunAt ||= new THREE.Vector3(r.world.T.dir[0], .15 * Math.hypot(r.world.T.dir[0], r.world.T.dir[2]), r.world.T.dir[2]).normalize(), L, r.world.T.day) : (rays.power = 0); lens.uniforms.sunC.value.set(r.world.T.low).lerp(new THREE.Color('#ffffff'), .3); } rp.scene = r.world.scene; composer.render(dt);
+  drawMirror(renderer,r,f,now,hq());
 }
 requestAnimationFrame(frame);
-if (AUTO) { prof.name = 'Автопилот'; connect(); window.__rz = { on, get R() { return R; }, get lobby() { return lobby; }, send, camera, renderer }; }
+if (AUTO) { prof.name = 'Автопилот'; connect(); window.__rz = { on, get R() { return R; }, get lobby() { return lobby; }, send, camera, renderer, rays, lens }; }

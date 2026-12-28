@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildModel, isCustom } from './models.js';
 import { setup } from '/shared/series.js';
+import { surface } from './pbr.js';
 
 // Общие для всех экземпляров модели смещения. Вес зависит от прочности каждой машины.
 function dent(geo) {
@@ -91,7 +92,9 @@ export class CarMesh {
     this.root = new THREE.Group(); this.root.rotation.order = 'YXZ'; this.body = new THREE.Group(); this.root.add(this.body); this.r = P.r;
     this.paint = new THREE.MeshPhysicalMaterial({ color: col, roughness: .235, metalness: .48, clearcoat: 1, clearcoatRoughness: .105, envMapIntensity: 1.52 });
     this.tail = new THREE.MeshBasicMaterial({ map:lens, color: new THREE.Color(2.1, .26, .16) });
-    this.paint.onBeforeCompile = horizon;
+    // заводской износ есть у всех, остальное добавляют удары
+    this.rust = { value: .2 }; this.lampAt = P.head || { x: .6, y: .7, z: box.max.z };
+    surface(this.paint, { wear: this.rust, extra: horizon, seed: new THREE.Vector3(Math.random() * 7, 0, Math.random() * 7), low: [box.min.y + .02, box.min.y + (box.max.y - box.min.y) * .36] });
     if (style.finish==='matte') this.paint.setValues({roughness:.8,clearcoat:.06,metalness:.12,envMapIntensity:.52});
     if (style.finish==='pearl') this.paint.setValues({iridescence:.85,iridescenceIOR:1.55,roughness:.17,metalness:.68});
     this.baseRoughness=this.paint.roughness;
@@ -125,7 +128,7 @@ export class CarMesh {
   update(s, dt) {
     const wear=1-(s.hp ?? 100)/100;
     if (wear!==this.wear) {
-      this.wear=wear;
+      this.wear=wear; this.rust.value=.2+wear*.75;
       this.paint.roughness=Math.min(1,this.baseRoughness+wear*.42);
       for (const part of this.body.children) if (part.morphTargetInfluences) part.morphTargetInfluences[0]=wear;
     }

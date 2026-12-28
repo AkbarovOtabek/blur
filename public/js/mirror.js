@@ -37,8 +37,11 @@ export function drawMirror(renderer,r,f,now,high) {
     frame.classList.toggle('dangerR',right);
     f.mesh.root.visible=false;
     renderer.shadowMap.autoUpdate=false;
+    const road = r.world.mirror?.uniforms.kMir, wet = road?.value;
+    if (road) road.value = 0;
     renderer.setRenderTarget(target);
     renderer.render(r.world.scene,rear);
+    if (road) road.value = wet;
     renderer.setRenderTarget(null);
     renderer.shadowMap.autoUpdate=shadows;
     f.mesh.root.visible=visible;
