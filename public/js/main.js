@@ -8,7 +8,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { TRACKS, getTrack, at, locate, wrapDelta } from '/shared/track.js';
-import { CARS, newCar, place, stepCar, collide, applyEffect, angDiff, slipstream, SURFACES } from '/shared/physics.js';
+import { CARS, newCar, place, stepCar, collide, applyEffect, angDiff, gripOn, slipstream, SURFACES } from '/shared/physics.js';
 import { drive, lapTime } from '/shared/ai.js'; import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { World } from './world.js'; import { Rays } from './volume.js'; import { grade, setLook } from './grade.js'; import { CarMesh, loadCars } from './cars.js'; import { Fx } from './fx.js';
 import { ITEMS, icon } from './items.js'; import * as snd from './audio.js'; import * as input from './input.js';
@@ -236,7 +236,7 @@ function hud(now) {
     for(let d=15;d<=Math.min(140,v*2.6);d+=5) {
       const k=at(R.trk,R.car.loc.s+d).curv;
       if(Math.abs(k)<.0105) continue;
-      const speed=Math.sqrt(R.spec.lat*R.spec.on[R.trk.surf[Math.floor(((R.car.loc.s+d)%R.trk.len)/R.trk.step)]]*.9/Math.abs(k));
+      const speed=Math.sqrt(gripOn(R.spec,R.trk.surf[Math.floor(((R.car.loc.s+d)%R.trk.len)/R.trk.step)])*.9/Math.abs(k));
       cue=(k>0?'↱ Направо':'↰ Налево')+' · '+d+' м'+(v>speed+3?' · тормози':'');
       break;
     }
@@ -316,7 +316,7 @@ function frame(now) {
   // камера
   const f = r.me || r.cars.get(r.order[0]);
   if (f) {
-    const vdir = f.v > 8 ? Math.atan2(f.vx, f.vz) : f.yaw; let want = f.yaw + angDiff(vdir, f.yaw) * .45; if (Math.abs(angDiff(vdir, f.yaw)) > 1.8) want = f.yaw; r.camYaw = r.camYaw === null ? want : r.camYaw + angDiff(want, r.camYaw) * (1 - Math.exp(-7.5 * dt));
+    const vdir = f.v > 8 ? Math.atan2(f.vx, f.vz) : f.yaw; let want = f.yaw + angDiff(vdir, f.yaw) * .55; if (Math.abs(angDiff(vdir, f.yaw)) > 1.8) want = f.yaw; r.camYaw = r.camYaw === null ? want : r.camYaw + angDiff(want, r.camYaw) * (1 - Math.exp(-9.5 * dt));
     const yaw = r.camYaw + (back && r.me ? Math.PI : 0), bo = f.flags & 2 ? 1 : 0; r.boost = (r.boost || 0) + (bo - (r.boost || 0)) * (1 - Math.exp(-5 * dt)); const [d, h, lk] = [[7.05, 2.4, 1.06], [10.5, 4.4, 1.5], [-.3, 1.5, 1.35]][r.view]; const D = d + (d > 0 ? r.boost * 1.1 : 0), sx = Math.sin(yaw), sz = Math.cos(yaw); f.mesh.body.visible &&= r.view !== 2;
     r.shake *= Math.exp(-6 * dt); const sh = () => (Math.random() - .5) * r.shake; const cy = r.camY = r.camY === undefined || Math.abs(r.camY - f.y) > 12 ? f.y : r.camY + (f.y - r.camY) * (1 - Math.exp(-14 * dt));
     camera.position.set(f.x - sx * D + sh(), Math.max(cy + h, f.gy + .8) - (f.slope || 0) * D * .6 + sh(), f.z - sz * D + sh()); lookV.set(f.x + sx * 9, cy + lk + (f.slope || 0) * 7, f.z + sz * 9); camera.lookAt(lookV);

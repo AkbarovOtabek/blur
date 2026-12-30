@@ -33,6 +33,12 @@ test('занос управляем: угол держится, машину н�
   for (const k in CARS) { const t = flat(), c = start(50); let max = 0; for (let i = 0; i < 1.6 / DT; i++) { stepCar(c, { thr: 1, brk: 0, steer: 1, hb: true }, DT, t, CARS[k]); max = Math.max(max, Math.abs(c.slip)); } const v = sp(c); stepCar(c, { thr: 1, brk: 0, steer: 0 }, DT, t, CARS[k]); const m = c.miniBoost; roll(c, { thr: 1, brk: 0, steer: 0 }, 0.8, t, CARS[k]);
     console.log(k, 'угол заноса', (max * 57.3) | 0, '° скорость', v | 0, 'ускорение', m.toFixed(2), 'остаток угла', (c.slip * 57.3).toFixed(1)); assert.ok(max > 0.2 && max < 1.1); assert.ok(v > 115); assert.ok(m > 0.2); assert.ok(Math.abs(c.slip) < 0.08, 'не выровнялась'); }
 });
+test('машина слушается руля сразу, а ручник поворачивает круче руля', () => {
+  for (const k in CARS) for (const q of [0, 1, 2, 3]) {
+    const path = (hb, T) => { const t = flat(), c = start(50); t.surf.fill(q); let a = 0; for (let i = 0; i < T / DT; i++) { const h = Math.atan2(c.vx, c.vz); stepCar(c, { thr: 1, brk: 0, steer: 1, hb }, DT, t, CARS[k]); a += h - Math.atan2(c.vx, c.vz); } return a * 57.3 % 360; };
+    assert.ok(path(false, .3) > 5.5, k + ' вяло входит в поворот'); assert.ok(path(false, 1) > (q ? 35 : 48), k + ' плохо поворачивает'); assert.ok(path(true, 1) > path(false, 1) * 1.2, k + ' занос не помогает повернуть');
+  }
+});
 test('воздушный мешок и удар с учётом массы', () => {
   const a = start(60), b = start(60); b.z += 10; assert.ok(slipstream(a, [b]) > 0.6); assert.equal(slipstream(b, [a]), 0);
   const hit = (ma, mb) => { const x = start(60), y = start(40); y.z += 3.6; collide(x, y, ma, mb); return x.vz; }; assert.ok(hit(CARS.bison.mass, CARS.wasp.mass) > hit(CARS.wasp.mass, CARS.bison.mass) + 5);

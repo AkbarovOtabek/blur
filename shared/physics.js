@@ -28,6 +28,8 @@ export const CARS = {
   mirage: { name: 'Мираж', kind: 'Среднемоторный суперкар', note: 'Низкий силуэт, точный руль, лёгкий кузов', vmax: 70.8, acc: 29.2, lat: 48.6, slide: .91, mass: .91, hp: 82, on: [1,.81,.72,.68],
     perk: { dash:1.22, text: 'Бонус «Рывок» действует на 22% дольше' } },
 };
+// Занос: angle — угол при полном руле (рад), kick — как резко ручник срывает корму (рад/с), pull — насколько он круче обычного поворота
+const DRIFT = { angle: 0.6, kick: 1.7, pull: 1.3 };
 const G = 26, clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const ZERO = { grip: 0, w: 0, vx: 0, vz: 0, vy: 0, steer: 0, drift: false, driftT: 0, boostT: 0, spinT: 0, iceT: 0, slowT: 0, wall: 0, slip: 0, ax: 0, ay: 0, surf: 0, hint: -1 };
 
@@ -44,7 +46,9 @@ export function applyEffect(c, kind, spec) {
   else if (kind === 'zap') { c.spinT = 0.6; c.boostT = 0; c.w = 0; c.vx *= 0.7; c.vz *= 0.7; }
 }
 // Предельное боковое ускорение на данном покрытии: по нему же планирует повороты автопилот
-export const gripOn = (spec, surf) => spec.lat * spec.on[surf];
+// TURN — аркадный запас: во столько раз машина цепче, чем говорит её паспортный хват.
+const TURN = 1.3;
+export const gripOn = (spec, surf) => spec.lat * TURN * spec.on[surf];
 
 // inp: {thr:0..1, brk:0..1, steer:-1..1 (плюс — вправо), hb:bool, draft:0..1 — воздушный мешок за соперником}
 export function stepCar(c, inp, dt, trk, spec, power = 1) {
@@ -52,9 +56,9 @@ export function stepCar(c, inp, dt, trk, spec, power = 1) {
   c.wall = 0; c.pad = false; c.miniBoost = 0;
   let { thr, brk, hb } = inp, steer = clamp(inp.steer, -1, 1);
   if (c.spinT > 0) { thr = 0; brk = 0; hb = false; steer = 0; }
-  // руль: к краю идёт плавно, назад возвращается быстрее
-  const back = steer === 0 || steer * c.steer < 0;
-  c.steer += clamp(steer - c.steer, -(back ? 9 : 5.5) * dt, (back ? 9 : 5.5) * dt);
+  // руль: до упора за десятую секунды, назад и в другую сторону ещё быстрее
+  const turnIn = (steer === 0 || steer * c.steer < 0 ? 16 : 10) * dt;
+  c.steer += clamp(steer - c.steer, -turnIn, turnIn);
 
   if (c.hint < 0) c.hint = locate(trk, c.x, c.y, c.z, -1, c.loc).i;
   const surf = c.surf = trk.surf[c.hint];
@@ -75,7 +79,8 @@ export function stepCar(c, inp, dt, trk, spec, power = 1) {
   }
   c.drift = wantDrift;
 
-  const latMax = spec.lat * on;
+  const latMax = spec.lat * TURN * on;
+  let turn = 0; // как быстро шины поворачивают саму траекторию, рад/с
   if (!c.air) {
     // --- продольная сила ---
     const draft = inp.draft || 0;
@@ -98,22 +103,23 @@ export function stepCar(c, inp, dt, trk, spec, power = 1) {
     // --- боковая сила: шина держит до предела, дальше срывается в скольжение ---
     // Общий запас сцепления для разгона, торможения и поворота.
     const load = Math.min(.88, Math.abs(a) / (65 * on));
-    const cap = latMax * (c.drift ? 0.92 / spec.slide : 1.5) * (ice ? 0.1 : 1) * Math.sqrt(1 - load * load);
-    const before = Math.hypot(vf, vl);
-    vl -= clamp(vl * Math.min(1, 12 * dt), -cap * dt, cap * dt);
-    if (!ice) vf += Math.sign(vf) * (before - Math.hypot(vf, vl)) * (c.drift ? 0.9 : 0.8); // бок переходит в ход
+    // В заносе тянет тем сильнее, чем глубже угол: ручник поворачивает круче, чем один руль.
+    const cap = latMax * (c.drift ? DRIFT.pull * Math.min(1.15, 0.45 + Math.abs(beta) / DRIFT.angle * 0.7) : 1.5) * (ice ? 0.1 : 1) * Math.sqrt(1 - load * load);
+    const before = Math.hypot(vf, vl), push = clamp(vl * Math.min(1, 16 * dt), -cap * dt, cap * dt);
+    vl -= push; turn = push / dt / Math.max(before, 6);
+    if (!ice) vf += Math.sign(vf) * (before - Math.hypot(vf, vl)) * (c.drift ? 0.93 : 0.85); // бок переходит в ход
   }
-  // --- поворот: у кузова есть инерция, поэтому реакция плавная ---
-  const agile = Math.min(2.4, latMax * (1 + 0.14 * brk) / Math.max(speed, 6)) * Math.min(1, speed / 6);
-  let wT = -c.steer * agile * Math.sign(vf || 1);
+  // --- поворот: у кузова есть инерция, но она почти не задерживает руль; около центра руль мягче ---
+  const agile = Math.min(2.9, latMax * (1 + 0.25 * brk) / Math.max(speed, 6)) * Math.min(1, speed / 6);
+  let wT = -c.steer * (0.6 + 0.4 * Math.abs(c.steer)) * agile * Math.sign(vf || 1);
   if (c.drift) {
-    // Знак vl совпадает со стороной, куда сносит. Чем глубже занос, тем слабее он растёт — машину не разворачивает.
-    const deep = clamp(Math.abs(beta) / (0.62 * spec.slide), 0, 1);
-    wT *= 1.75 - deep * 0.95;
-  } else if (Math.abs(beta) > 0.12 && speed > 12) wT -= beta * 1.6; // без ручника кузов сам выравнивается по ходу
+    // Руль задаёт угол заноса: полный — глубокий, отпущенный — почти прямо, обратный выводит из заноса.
+    const aim = -c.steer * DRIFT.angle * (0.75 + 0.25 * spec.slide);
+    wT = turn + clamp((aim - beta) * 6, -DRIFT.kick, DRIFT.kick);
+  } else if (Math.abs(beta) > 0.1 && speed > 12) wT -= beta * 2.6; // без ручника кузов сам выравнивается по ходу
   if (c.air) wT *= 0.35;
   if (ice) wT *= 0.5;
-  c.w += (wT - c.w) * (1 - Math.exp(-(c.air ? 2.5 : ice ? 3 : c.drift ? 8 : 12) * dt));
+  c.w += (wT - c.w) * (1 - Math.exp(-(c.air ? 2.5 : ice ? 3 : c.drift ? 14 : 18) * dt));
   c.vx = fx * vf + rx * vl; c.vz = fz * vf + rz * vl;
   c.yaw += c.w * dt;
   if (c.spinT > 0) { const d = Math.exp(-0.9 * dt); c.vx *= d; c.vz *= d; }
